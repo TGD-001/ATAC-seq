@@ -1,0 +1,17 @@
+#!/bin/bash
+#PBS -N 00_index
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/
+#PBS -l nodes=1:ppn=8
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+echo "=== 作业开始时间 ==="
+date
+
+/histor/public/software/bowtie2-2.3.4.3-linux-x86_64/bowtie2-build LM.v3.chromosome_changFormat_plus_MT.fa index
+
+echo "=== 作业结束时间 ==="
+date
+

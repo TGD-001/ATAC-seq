@@ -1,0 +1,40 @@
+#!/bin/bash
+#PBS -N picard
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/03_picard
+#PBS -l nodes=1:ppn=2
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+
+echo "=== 作业开始时间 ==="
+date
+
+
+set -e
+set -o pipefail
+
+
+JAVA=/histor/public/software/jdk1.8.0_181/bin/java
+PICARD=/histor/public/software/picard.jar
+
+IN_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/02_bowtie2
+OUT_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/03_picard
+
+
+cd "$OUT_DIR"
+
+Sample="SB2"
+
+$JAVA -Xmx40g -jar $PICARD MarkDuplicates \
+        I=${IN_DIR}/${Sample}_sorted.bam \
+        O=${Sample}_dedup.bam \
+        M=${Sample}_dupmetrics.txt \
+        REMOVE_DUPLICATES=true
+
+
+echo "=== 作业结束时间 ==="
+date
+
+

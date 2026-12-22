@@ -1,0 +1,37 @@
+#!/bin/bash
+#PBS -N 06_NFR
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/06_NFR
+#PBS -l nodes=1:ppn=16
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+echo "=== 作业开始时间 ==="
+date
+
+set -e
+set -o pipefail
+
+SAMTOOLS=/histor/wangxh/tangguodong/miniconda3/envs/agat/bin/samtools
+
+IN_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/05_Tn5_adjust
+OUT_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/06_NFR
+
+cd "$OUT_DIR"
+
+Sample="SB2"
+
+# 筛 NFR 
+$SAMTOOLS view -h -f 2 ${IN_DIR}/${Sample}_shifted.sorted.bam | \
+    awk 'substr($1,1,1)=="@" || ($9>0 && $9<100) || ($9<0 && $9>-100)' | \
+    $SAMTOOLS view -b -o ${Sample}_nfr.bam -
+
+$SAMTOOLS sort -@ 16 ${Sample}_nfr.bam -o ${Sample}_nfr.sorted.bam
+$SAMTOOLS index -c ${Sample}_nfr.sorted.bam
+
+
+echo "=== 作业结束时间 ==="
+date
+
+

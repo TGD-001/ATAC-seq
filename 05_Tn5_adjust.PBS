@@ -1,0 +1,40 @@
+#!/bin/bash
+#PBS -N 05_Tn5_adjust
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/05_Tn5_adjust
+#PBS -l nodes=1:ppn=16
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+
+echo "=== 作业开始时间 ==="
+date
+
+
+set -e
+set -o pipefail
+
+SAMTOOLS=/histor/wangxh/tangguodong/miniconda3/envs/agat/bin/samtools
+DT=/histor/public/software/deeptools/bin
+
+IN_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/04_QC
+OUT_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/05_Tn5_adjust
+
+
+cd "$OUT_DIR"
+
+Sample="SB2"
+
+$DT/alignmentSieve --ATACshift --bam ${IN_DIR}/${Sample}_filtered.bam \
+    -o ${Sample}_shifted.bam -p 16
+$SAMTOOLS sort -@ 16 ${Sample}_shifted.bam -o ${Sample}_shifted.sorted.bam
+$SAMTOOLS index -c ${Sample}_shifted.sorted.bam
+$DT/bamCoverage -b ${Sample}_shifted.sorted.bam -o ${Sample}.bw \
+    --binSize 10 --normalizeUsing RPKM -p 16
+
+
+echo "=== 作业结束时间 ==="
+date
+
+

@@ -1,0 +1,33 @@
+#!/bin/bash
+#PBS -N bowtie2
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/02_bowtie2
+#PBS -l nodes=1:ppn=12
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+set -e
+set -o pipefail
+
+BOWTIE2=/histor/public/software/bowtie2-2.3.4.3-linux-x86_64/bowtie2
+SAMTOOLS=/histor/wangxh/tangguodong/miniconda3/envs/agat/bin/samtools
+
+IN_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/01_fastq
+OUT_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/02_bowtie2
+
+cd "$OUT_DIR"
+
+Sample="SB2"
+
+$BOWTIE2 -p 8 \
+    -x /histor/wangxh/tangguodong/singlecell/data/originfile/LMV3/ATAC_index/index \
+    -1 ${IN_DIR}/${Sample}_r1.trim.fq.gz \
+    -2 ${IN_DIR}/${Sample}_r2.trim.fq.gz \
+    --dovetail --no-mixed --no-discordant \
+    -I 15 -X 2000 \
+    2> ${Sample}.bowtie2.log \
+| $SAMTOOLS view -b \
+| $SAMTOOLS sort -@ 2 -o ${Sample}_sorted.bam
+
+

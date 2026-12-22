@@ -1,0 +1,42 @@
+#!/bin/bash
+#PBS -N QC
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/04_QC
+#PBS -l nodes=1:ppn=16
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+
+echo "=== 作业开始时间 ==="
+date
+
+
+set -e
+set -o pipefail
+
+SAMTOOLS=/histor/wangxh/tangguodong/miniconda3/envs/agat/bin/samtools
+
+IN_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/03_picard
+OUT_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/04_QC
+
+
+cd "$OUT_DIR"
+
+Sample="SB2"
+
+$SAMTOOLS view -H ${IN_DIR}/${Sample}_dedup.bam | grep '^@SQ' | \
+    cut -f2 | cut -d: -f2 | grep -v '^MT$' > ${OUT_DIR}/${Sample}_contigs_nomt.txt
+[ -s ${OUT_DIR}/${Sample}_contigs_nomt.txt ] || { echo "错误: contig列表为空"; exit 1; }
+
+$SAMTOOLS index -c ${IN_DIR}/${Sample}_dedup.bam
+$SAMTOOLS view -b -q 30 -f 3 -@ 16 ${IN_DIR}/${Sample}_dedup.bam \
+    $(cat ${OUT_DIR}/${Sample}_contigs_nomt.txt) -o ${OUT_DIR}/${Sample}_filtered.bam
+$SAMTOOLS index -c ${OUT_DIR}/${Sample}_filtered.bam
+$SAMTOOLS flagstat ${OUT_DIR}/${Sample}_filtered.bam > ${OUT_DIR}/${Sample}_filtered_flagstat.txt
+
+
+echo "=== 作业结束时间 ==="
+date
+
+

@@ -1,0 +1,18 @@
+#!/bin/bash
+#PBS -N fastq
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/
+#PBS -l nodes=1:ppn=8
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+FASTP=/histor/public/software/fastp/fastp
+
+PREFIX="SB2_CRR1994757"
+Samble="SB2"
+
+$FASTP -i ${PREFIX}_r1.fq.gz -I ${PREFIX}_r2.fq.gz \
+    -o ${Samble}_r1.trim.fq.gz -O ${Samble}_r2.trim.fq.gz \
+    --detect_adapter_for_pe -q 20 -l 30 --thread 8 \
+    --html ${PREFIX}_fastp.html --json ${PREFIX}_fastp.json

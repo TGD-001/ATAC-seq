@@ -1,0 +1,38 @@
+#!/bin/bash
+#PBS -N 07_MACS3
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/07_MACS3
+#PBS -l nodes=1:ppn=16
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q gold
+
+echo "=== 作业开始时间 ==="
+date
+
+set -e
+set -o pipefail
+
+SAMTOOLS=/histor/wangxh/tangguodong/miniconda3/envs/agat/bin/samtools
+MACS3=/histor/wangxh/tangguodong/miniconda3/envs/macs3/bin/macs3
+
+IN_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/06_NFR
+OUT_DIR=/histor/wangxh/tangguodong/singlecell/data/ATAC-seq/07_MACS3
+
+cd "$OUT_DIR"
+
+Sample="SB2"
+DS=42.99
+
+$SAMTOOLS view -b -s $DS -@ 4 ${IN_DIR}/${Sample}_nfr.sorted.bam -o ${Sample}_ds.bam
+$SAMTOOLS index -c ${Sample}_ds.bam
+
+$MACS3 callpeak -t ${Sample}_ds.bam -f BAMPE \
+    -g 3500000000 -n ${Sample} --outdir macs3_${Sample} \
+    -q 0.05 --keep-dup all --call-summits
+
+
+echo "=== 作业结束时间 ==="
+date
+
+

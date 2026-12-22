@@ -1,0 +1,170 @@
+#!/bin/bash
+#PBS -N atac_pipeline
+#PBS -j oe
+#PBS -d /histor/wangxh/tangguodong/singlecell/data/ATAC-seq/
+#PBS -l nodes=1:ppn=16
+#PBS -l mem=50gb
+#PBS -l walltime=20:00:00
+#PBS -q batch
+#
+#==============================================================
+# 飞蝗 ATAC-seq 完整分析流程 (FASTQ -> 比对 -> 质控 -> 找峰 -> QC)
+#
+# 用法:
+#   qsub -v SAMPLE=GB atac_full_pipeline.PBS               # 全深度找峰
+#   qsub -v SAMPLE=GB,DS=42.8237 atac_full_pipeline.PBS   # 抽样后找峰(DS=种子.比例)
+#
+# 已适配本集群的特殊性:
+#   - 所有工具写全路径 (Torque 不继承登录节点 PATH)
+#   - 所有 BAM 索引用 CSI 格式 (LMV3 基因组 1 号染色体 11.2 亿 bp,
+#     超出 BAI 索引坐标上限 5.37 亿)
+#   - 脚本内不使用 awk 的 \t 转义 (计算节点 awk 不支持, 曾导致 MT 未过滤)
+#   - alignmentSieve 偏移后必须重新排序 (偏移会破坏坐标排序)
+#==============================================================
+
+set -e
+set -o pipefail
+
+SAMPLE=${SAMPLE:?请指定样本名: qsub -v SAMPLE=GB}
+DS=${DS:-}          # 可选: 等深度抽样, 格式"种子.比例", 如 42.8237 (抽到 SB 深度)
+
+# --- 工具路径 (全路径, 勿依赖 PATH) ---
+FASTP=/histor/public/software/fastp/fastp
+BOWTIE2=/histor/public/software/bowtie2-2.3.4.3-linux-x86_64/bowtie2
+SAMTOOLS=/histor/wangxh/tangguodong/miniconda3/envs/agat/bin/samtools
+JAVA=/histor/public/software/jdk1.8.0_181/bin/java
+PICARD=/histor/public/software/picard.jar
+BEDTOOLS=/histor/public/software/bedtools-2.29.1/bin/bedtools
+MACS3=/histor/wangxh/tangguodong/miniconda3/envs/macs3/bin/macs3
+DT=/histor/public/software/deeptools/bin
+# bowtie2 参考基因组索引前缀
+INDEX=/histor/wangxh/tangguodong/singlecell/data/originfile/LMV3/ATAC_index/index
+
+cd /histor/wangxh/tangguodong/singlecell/data/ATAC-seq
+
+# 自动识别原始 FASTQ 文件名 (形如 GB_CRR1994759_r1.fq.gz)
+R1=$(ls ${SAMPLE}_*_r1.fq.gz | head -1)
+R2=$(ls ${SAMPLE}_*_r2.fq.gz | head -1)
+[ -n "$R1" ] && [ -n "$R2" ] || { echo "错误: 找不到 ${SAMPLE} 的原始FASTQ"; exit 1; }
+
+#==============================================================
+# [1/7] 质控 + 去接头 (fastp)
+# 目的: ATAC-seq 片段常短于读长, reads 尾部会含 Nextera 转座酶接头,
+#       不除去会比对不上; NovaSeq 数据还有 poly-G 伪像
+# 输入: 原始 R1/R2 FASTQ
+# 输出: ${SAMPLE}_r1.trim.fq.gz / ${SAMPLE}_r2.trim.fq.gz  过滤后 reads
+#       ${SAMPLE}_fastp.html  质控报告(浏览器查看)  ${SAMPLE}_fastp.json
+#==============================================================
+if [ ! -s ${SAMPLE}_r1.trim.fq.gz ]; then    # 已存在则跳过, 删文件可强制重跑
+    $FASTP -i $R1 -I $R2 \
+        -o ${SAMPLE}_r1.trim.fq.gz -O ${SAMPLE}_r2.trim.fq.gz \
+        --detect_adapter_for_pe --trim_poly_g -l 30 -w 14 \
+        --html ${SAMPLE}_fastp.html --json ${SAMPLE}_fastp.json
+fi
+
+#==============================================================
+# [2/7] 比对 (bowtie2)
+# 目的: 将 reads 比对到 LMV3 参考基因组
+# 参数: --very-sensitive (ATAC 标准), -X 2000 (允许长插入片段),
+#       --no-mixed --no-discordant (只要成对一致比对),
+#       --dovetail (允许 reads 悬垂, Tn5 短片段必需)
+# 输出: ${SAMPLE}_sorted.bam (坐标排序)  ${SAMPLE}_bowtie2.log (比对率统计)
+#==============================================================
+$BOWTIE2 --very-sensitive -X 2000 --no-mixed --no-discordant --dovetail \
+    -x $INDEX \
+    -1 ${SAMPLE}_r1.trim.fq.gz -2 ${SAMPLE}_r2.trim.fq.gz \
+    -p 14 2> ${SAMPLE}_bowtie2.log | \
+$SAMTOOLS view -b | $SAMTOOLS sort -@ 2 -o ${SAMPLE}_sorted.bam
+$SAMTOOLS index -c ${SAMPLE}_sorted.bam
+
+#==============================================================
+# [3/7] 去 PCR 重复 (Picard MarkDuplicates)
+# 目的: 去除文库扩增产生的重复, 避免虚增信号
+# 输出: ${SAMPLE}_dedup.bam  ${SAMPLE}_dupmetrics.txt (重复率统计)
+#==============================================================
+if [ ! -s ${SAMPLE}_dedup.bam ]; then
+    $JAVA -Xmx40g -jar $PICARD MarkDuplicates \
+        I=${SAMPLE}_sorted.bam \
+        O=${SAMPLE}_dedup.bam \
+        M=${SAMPLE}_dupmetrics.txt \
+        REMOVE_DUPLICATES=true
+fi
+
+#==============================================================
+# [4/7] 过滤 (MAPQ>=30 + proper pair + 去线粒体)
+# 目的: 飞蝗基因组高度重复, 多重比对 reads 会造成假信号, 用 MAPQ>=30
+#       只保留唯一比对; 线粒体 MT 因无核小体信号极强, 须剔除
+# 注意: 按 contig 区域提取前必须先建 CSI 索引 (Picard 不建索引)
+# 输出: ${SAMPLE}_filtered.bam + .csi
+#       ${SAMPLE}_filtered_flagstat.txt (过滤后统计)
+#==============================================================
+$SAMTOOLS view -H ${SAMPLE}_dedup.bam | grep '^@SQ' | \
+    cut -f2 | cut -d: -f2 | grep -v '^MT$' > ${SAMPLE}_contigs_nomt.txt
+[ -s ${SAMPLE}_contigs_nomt.txt ] || { echo "错误: contig列表为空"; exit 1; }
+$SAMTOOLS index -c ${SAMPLE}_dedup.bam
+$SAMTOOLS view -b -q 30 -f 3 -@ 16 ${SAMPLE}_dedup.bam \
+    $(cat ${SAMPLE}_contigs_nomt.txt) -o ${SAMPLE}_filtered.bam
+$SAMTOOLS index -c ${SAMPLE}_filtered.bam
+$SAMTOOLS flagstat ${SAMPLE}_filtered.bam > ${SAMPLE}_filtered_flagstat.txt
+
+#==============================================================
+# [5/7] Tn5 偏移校正 + bigwig (deepTools)
+# 目的: Tn5 切割位点在正链偏 +4bp、负链偏 -5bp, 偏移后信号才对准
+#       真实切割位点; bigwig 用于 IGV 可视化和信号定量
+# 注意: ATACshift 会破坏坐标排序, 必须重新 sort 再索引
+# 输出: ${SAMPLE}_shifted.bam / ${SAMPLE}_shifted.sorted.bam
+#       ${SAMPLE}.bw (RPKM 归一化, 可直接拖入 IGV)
+#==============================================================
+$DT/alignmentSieve --ATACshift --bam ${SAMPLE}_filtered.bam \
+    -o ${SAMPLE}_shifted.bam -p 16
+$SAMTOOLS sort -@ 16 ${SAMPLE}_shifted.bam -o ${SAMPLE}_shifted.sorted.bam
+$SAMTOOLS index -c ${SAMPLE}_shifted.sorted.bam
+$DT/bamCoverage -b ${SAMPLE}_shifted.sorted.bam -o ${SAMPLE}.bw \
+    --binSize 10 --normalizeUsing RPKM -p 16
+
+#==============================================================
+# [6/7] 找开放染色质峰 (MACS3, BAMPE 模式)
+# 目的: 用片段全长识别显著富集的开放区域
+# DS: 可选等深度抽样——不同深度的样本峰数不可直接比较,
+#     把深样本抽到与浅样本相同 fragment 数后找峰才公平
+# -g 3500000000: 有效基因组大小(全基因组 7.13Gb, 按约一半可唯一比对估算)
+# 输出: macs3_${SAMPLE}/${SAMPLE}_peaks.narrowPeak  标准峰文件(BED6+4)
+#       macs3_${SAMPLE}/${SAMPLE}_peaks.xls         详细统计表
+#       macs3_${SAMPLE}/${SAMPLE}_summits.bed       峰顶点
+#==============================================================
+IN=${SAMPLE}_filtered.bam
+if [ -n "$DS" ]; then
+    $SAMTOOLS view -b -s $DS -@ 4 ${SAMPLE}_filtered.bam -o ${SAMPLE}_ds.bam
+    $SAMTOOLS index -c ${SAMPLE}_ds.bam
+    IN=${SAMPLE}_ds.bam
+fi
+$MACS3 callpeak -t $IN -f BAMPE \
+    -g 3500000000 -n ${SAMPLE} --outdir macs3_${SAMPLE} \
+    -q 0.05 --keep-dup all --call-summits
+
+#==============================================================
+# [7/7] FRiP 质控 + 汇总
+# 目的: FRiP=峰内reads占比, 衡量峰集对数据的代表性(常规ATAC约20-50%,
+#       超大重复基因组偏保守); 汇总文件记录全流程关键数字
+# 输出: ${SAMPLE}_frip_macs3.txt  ${SAMPLE}_pipeline_summary.txt
+#==============================================================
+TOTAL=$($SAMTOOLS view -c $IN)
+INPEAK=$($BEDTOOLS bamtobed -i $IN | \
+    $BEDTOOLS intersect -a - -b macs3_${SAMPLE}/${SAMPLE}_peaks.narrowPeak -u | wc -l)
+awk -v ip=$INPEAK -v tt=$TOTAL \
+    'BEGIN{printf "FRiP (read-level): %d / %d = %.4f\n", ip, tt, ip/tt}' \
+    > ${SAMPLE}_frip_macs3.txt
+
+PEAKS=$(wc -l < macs3_${SAMPLE}/${SAMPLE}_peaks.narrowPeak)
+ALIGN=$(grep "overall alignment rate" ${SAMPLE}_bowtie2.log | awk '{print $1}')
+{
+    echo "=== ${SAMPLE} ATAC-seq 分析汇总 ==="
+    echo "原始reads对:      $($SAMTOOLS view -c ${SAMPLE}_sorted.bam 2>/dev/null | awk '{print $1/2}')"
+    echo "比对率:           $ALIGN"
+    echo "过滤后reads对:    $($SAMTOOLS view -c ${SAMPLE}_filtered.bam | awk '{print $1/2}')"
+    echo "峰数量:           $PEAKS"
+    cat ${SAMPLE}_frip_macs3.txt
+} > ${SAMPLE}_pipeline_summary.txt
+cat ${SAMPLE}_pipeline_summary.txt
+
+echo "=== ${SAMPLE} 全流程完成 ==="
